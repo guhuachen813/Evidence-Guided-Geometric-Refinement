@@ -62,10 +62,11 @@ and seeds 42, 7 and 13.
 
 - `block_summary.csv` — five evaluation blocks, eight baselines and EGRLoc, five metrics.
 - `ablation_summary.csv`, `ablation_ci.csv` — evidence ablations and paired intervals.
-- `efficiency.csv` — parameters, FLOPs and latency.
+- `efficiency.csv` — historical eager benchmark results. See the paper's efficiency table for
+  CUDA Graph timings and the compact head's parameter count.
 
-Per-photograph predictions and the imaging data are not included; they can be regenerated from
-the public datasets and the acquisition protocol described in the paper.
+The frozen CSVs retain their original method labels for reproducibility (`MechLoc` denotes EGRLoc).
+Per-photograph predictions can be regenerated with access to the corresponding image cohorts and fitted weights.
 
 ## Data
 
