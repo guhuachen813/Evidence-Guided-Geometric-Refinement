@@ -2,9 +2,9 @@
 
 Expected inputs
 ---------------
-``--samples``  CSV with columns: finding, patient, key, gt, train
+``--samples``  CSV with columns: ds, finding, patient, key, gt, train
                ``gt`` is a JSON list of reference boxes, ``train`` is a boolean.
-``--features`` NPZ with arrays ``z`` (N x 131 descriptor slots), ``b_geo``
+``--features`` NPZ with arrays ``z`` (N x 87 evidence values), ``b_geo``
                (N x 4 GeoDistill boxes) and ``b_resp`` (N x 4 RespAlign boxes).
 
 The training protocol follows Section 4.2: full-batch Adam with learning rate
@@ -25,13 +25,18 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from mechloc.metrics import best_iou, quant  # noqa: E402
+from mechloc.descriptor import N_FEATURES  # noqa: E402
+from mechloc.metrics import best_iou  # noqa: E402
 from mechloc.refiner import FINDINGS, EviRefine  # noqa: E402
 
 
 def load(samples: Path, features: Path):
     meta = pd.read_csv(samples)
-    arr = dict(np.load(features))
+    with np.load(features) as npz:
+        arr = {name: npz[name] for name in ("z", "b_geo", "b_resp")}
+    for name, width in (("z", N_FEATURES), ("b_geo", 4), ("b_resp", 4)):
+        if arr[name].shape != (len(meta), width):
+            raise ValueError(f"{name} must have shape ({len(meta)}, {width}); got {arr[name].shape}")
     gts = [json.loads(s) if isinstance(s, str) else s for s in meta["gt"]]
     finding = torch.tensor([FINDINGS.index(f) for f in meta.finding])
     return meta, arr, gts, finding
@@ -60,31 +65,29 @@ def cell_weights(meta: pd.DataFrame) -> torch.Tensor:
     return torch.tensor(w, dtype=torch.float32)
 
 
-def fit(model, x, finding, b_geo, gt, w, tr, va, epochs, alpha_loss=0.25):
+def fit(model, x, finding, b_geo, gt, meta, tr, va, epochs, alpha_loss=0.25):
+    w = cell_weights(meta.iloc[tr].reset_index(drop=True))
     opt = torch.optim.Adam(model.parameters(), lr=0.01, weight_decay=0.001)
     best, best_ep, bad, saved = -1.0, 0, 0, None
 
     def score(index):
         with torch.no_grad():
             pred = model(x[index], finding[index], b_geo[index])
-        out = []
-        for j, i in enumerate(index.tolist()):
-            g = gt[i].numpy()
-            g = g[(g[:, 2] > g[:, 0]) & (g[:, 3] > g[:, 1])]
-            if len(g) == 0:
-                continue
-            pr = pred[j].numpy()
-            out.append(max(best_iou(pr, gg) for gg in g))
-        return float(np.mean(out)) if out else 0.0
+        scores = []
+        for box, refs in zip(pred.numpy(), gt[index].numpy()):
+            valid = refs[(refs[:, 2:] > refs[:, :2]).all(axis=1)]
+            scores.append(best_iou(box, valid) if len(valid) else 0.0)
+        weights = cell_weights(meta.iloc[index].reset_index(drop=True))
+        return float(np.dot(scores, weights.numpy()))
 
     for ep in range(1, epochs + 1):
         model.train()
         pred = model(x[tr], finding[tr], b_geo[tr])
-        loss = (w[tr] * target_loss(pred, gt[tr], alpha_loss)).mean()
+        loss = (w * target_loss(pred, gt[tr], alpha_loss)).sum()
         opt.zero_grad()
         loss.backward()
         opt.step()
-        if ep % 5 == 0:
+        if va is not None and ep % 5 == 0:
             v = score(va)
             if v > best + 1e-5:
                 best, best_ep, bad = v, ep, 0
@@ -100,8 +103,6 @@ def fit(model, x, finding, b_geo, gt, w, tr, va, epochs, alpha_loss=0.25):
 
 def target_loss(pred: torch.Tensor, targets: torch.Tensor, alpha: float = 0.25) -> torch.Tensor:
     """min over reference boxes of 1 - GIoU + alpha * L1; zero-area targets ignored."""
-    from mechloc.geodistill import giou
-
     p = pred[:, None, :]
     inter = (torch.minimum(p[:, :, 2:], targets[:, :, 2:])
              - torch.maximum(p[:, :, :2], targets[:, :, :2])).clamp(min=0).prod(-1)
@@ -127,31 +128,44 @@ def main():
 
     meta, arr, gts, finding = load(args.samples, args.features)
     gt = target_tensor(gts, 224)
-    w = cell_weights(meta)
     dev = np.flatnonzero(meta.train.to_numpy())
-    test = np.flatnonzero(~meta.train.to_numpy())
+    groups = meta.groupby(["ds", "patient"])["train"].nunique()
+    if (groups > 1).any():
+        raise ValueError("a source and grouping key cannot span training and holdout")
     z = torch.tensor(arr["z"], dtype=torch.float32)
     b_geo = torch.tensor(arr["b_geo"], dtype=torch.float32)
-    mu = z[dev].mean(0)
-    sd = z[dev].std(0).clamp(min=1e-3)
-    x = ((z - mu) / sd).clamp(-10, 10)
+
+    def standardize(index):
+        mu = z[index].mean(0)
+        sd = z[index].std(0, unbiased=False).clamp(min=1e-3)
+        return ((z - mu) / sd).clamp(-10, 10), mu, sd
+
+    fold = np.full(len(meta), -1)
+    for _, part in meta.iloc[dev].groupby("ds"):
+        groups = np.sort(part.patient.unique())
+        np.random.default_rng(45).shuffle(groups)
+        fold_map = {key: i % args.folds for i, key in enumerate(groups)}
+        fold[part.index] = part.patient.map(fold_map).to_numpy()
+    if len(np.unique(fold[dev])) != args.folds or args.folds < 2:
+        raise ValueError("each validation fold must contain at least one training group")
 
     args.out.mkdir(parents=True, exist_ok=True)
     for seed in [int(s) for s in args.seeds.split(",")]:
-        torch.manual_seed(seed)
-        rng = np.random.default_rng(seed)
-        fold = np.zeros(len(dev), dtype=int)
-        for f in range(args.folds):
-            fold[f :: args.folds] = f
         epochs = []
         for f in range(args.folds):
-            tr = dev[fold != f]
-            va = dev[fold == f]
+            tr = dev[fold[dev] != f]
+            va = dev[fold[dev] == f]
+            torch.manual_seed(seed)
+            x, _, _ = standardize(tr)
             model = EviRefine()
-            epochs.append(fit(model, x, finding, b_geo, gt, w, tr, va, args.max_epochs))
+            epochs.append(fit(model, x, finding, b_geo, gt, meta, tr, va, args.max_epochs))
         locked = int(np.median(epochs))
+        if locked < 1:
+            raise ValueError("epoch selection needs at least one validation check")
+        torch.manual_seed(seed)
+        x, mu, sd = standardize(dev)
         model = EviRefine()
-        fit(model, x, finding, b_geo, gt, w, dev, test, locked)
+        fit(model, x, finding, b_geo, gt, meta, dev, None, locked)
         torch.save({"state": model.state_dict(), "mu": mu, "sd": sd}, args.out / f"refiner_{seed}.pt")
         print(f"seed {seed}: folds {epochs}, locked {locked}")
 

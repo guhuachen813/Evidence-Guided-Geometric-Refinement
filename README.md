@@ -1,6 +1,6 @@
-# MechLoc — Geometry Distillation and Evidence-Guided Refinement for Localization in Photographed Chest Radiographs
+# EGRLoc: Evidence-Guided Geometric Refinement for Finding Localization in Photographed Chest Radiographs
 
-Reference implementation of **MechLoc**, a finding-conditioned localization framework for
+Reference implementation of **EGRLoc**, a finding-conditioned localization framework for
 smartphone photographs of displayed chest radiographs. The method combines three stages on
 frozen, finding-specific DenseNet-121 features:
 
@@ -17,8 +17,8 @@ used for the reported experiments, together with the frozen aggregate result tab
 
 ```
 src/mechloc/
-  descriptor.py    87-value evidence descriptor, 131-slot checkpoint layout, ablation masks
-  refiner.py       EviRefine head, bounded logit residual, compact-head conversion
+  descriptor.py    87-value evidence descriptor and ablation masks
+  refiner.py       EviRefine head, bounded logit residual
   geodistill.py    box head, teacher corner transport, GIoU distillation loss
   respalign.py     low-rank adapter, readout folding, LayerCAM-style attribution
   metrics.py       fixed-grid quantisation, IoU, NCD, IoR, accuracy curve
@@ -37,15 +37,13 @@ python -m pip install -r requirements.txt
 python examples/synthetic_check.py
 ```
 
-The self-check builds random inputs and verifies the descriptor size (87 active values in 131
-slots), the parameter counts (EviRefine 2,260; compact 1,556; adapter 32,784; GeoDistill 16,468),
-the bound of the residual update, the ablation masks, the readout-folding identity, and that a
-compact head reproduces the full head bitwise.
+The self-check verifies the 87-value descriptor, the 91-input EviRefine head with 1,556
+parameters, the bounded update, the ablation masks, and adapter folding.
 
 ## Training EviRefine
 
 `src/mechloc/train_refiner.py` expects a prepared evidence table: a CSV of records
-(`finding`, `patient`, `key`, `gt`, `train`) and an NPZ with the descriptor slots and the two
+(`ds`, `finding`, `patient`, `key`, `gt`, `train`) and an NPZ with `z` (87 evidence values per record) and the two
 branch boxes. Both are produced by the data-preparation pipeline described in `docs/data.md`;
 the imaging data itself is not redistributed here.
 
@@ -62,7 +60,7 @@ and seeds 42, 7 and 13.
 
 `results/` holds the aggregate tables behind the reported numbers:
 
-- `block_summary.csv` — five evaluation blocks, eight baselines and MechLoc, five metrics.
+- `block_summary.csv` — five evaluation blocks, eight baselines and EGRLoc, five metrics.
 - `ablation_summary.csv`, `ablation_ci.csv` — evidence ablations and paired intervals.
 - `efficiency.csv` — parameters, FLOPs and latency.
 

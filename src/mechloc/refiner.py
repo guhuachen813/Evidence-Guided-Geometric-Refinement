@@ -12,13 +12,10 @@ import torch
 from torch import nn
 import torch.nn.functional as F
 
+from .descriptor import N_FEATURES
+
 FINDINGS = ["cardi", "eff", "atel", "ede"]
 
-# Descriptor layout used by the reported models: 131 slots, of which 87 carry
-# evidence and 44 are held at zero (see descriptor.py). A deployment build can
-# drop the 44 inert slots and feed 87 + 4 one-hot values instead; the mapping
-# from a 131-slot checkpoint to that compact head is given in compact_head().
-N_SLOTS = 131
 N_ONEHOT = 4
 ALPHA = 0.5
 
@@ -36,18 +33,17 @@ def corners(cs: torch.Tensor) -> torch.Tensor:
 class EviRefine(nn.Module):
     """Two-layer residual predictor with a finding-specific bias.
 
-    Parameters: 135*16+16 + 16*4+4 + 4*4 = 2,260 with the 131-slot layout,
-    1,556 for the compact 91-input head.
+    The 91 inputs (87 evidence values and four finding indicators) give
+    1,556 parameters at the default width.
     """
 
-    def __init__(self, n_slots: int = N_SLOTS, hidden: int = 16, arms: str = "complete"):
+    def __init__(self, hidden: int = 16, arms: str = "complete"):
         super().__init__()
-        self.n_slots = n_slots
         self.arms = arms
         self.bias = nn.Parameter(torch.zeros(len(FINDINGS), 4))
         if arms != "constant_residual":
             self.net = nn.Sequential(
-                nn.Linear(n_slots + N_ONEHOT, hidden),
+                nn.Linear(N_FEATURES + N_ONEHOT, hidden),
                 nn.ReLU(),
                 nn.Linear(hidden, 4),
             )
@@ -63,23 +59,6 @@ class EviRefine(nn.Module):
         v = center_size(b_geo).clamp(1e-3, 1 - 1e-3)
         v = torch.sigmoid(torch.logit(v) + ALPHA * torch.tanh(r))
         return corners(v)
-
-
-def compact_head(state: dict, keep: list[int]) -> dict:
-    """Map a 131-slot checkpoint onto the compact head.
-
-    ``keep`` lists the 87 active slot indices; the one-hot block follows them.
-    The returned state dict has the same function because the dropped inputs
-    are identically zero.
-    """
-    idx = list(keep) + [N_SLOTS + i for i in range(N_ONEHOT)]
-    out = {k: v.clone() for k, v in state.items() if not k.startswith("net.0.")}
-    for k, v in state.items():
-        if k == "net.0.weight":
-            out[k] = v[:, idx].clone()
-        elif k == "net.0.bias":
-            out[k] = v.clone()
-    return out
 
 
 def count_parameters(model: nn.Module) -> int:

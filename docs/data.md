@@ -5,7 +5,7 @@
 * **CheXpert Small** provides the finding-specific DenseNet-121 initializations.
 * **CheXphoto** provides paired digital and smartphone photographs, used as the CXP cohort.
 * **CheXlocalize** provides the expert localization annotations on the corresponding digital radiographs.
-* **VinDr-CXR** provides a second digital source for the P70 and P80 photographs.
+* **VinDr-CXR** provides a second digital source for the P70 and R80 photographs.
 
 All four are obtained from their original providers.
 
@@ -23,8 +23,8 @@ the paper (P70: 934 photographs, 321 grouping keys; R80: 400 photographs, 176 gr
 
 P0 (CheXpert/CheXlocalize) masks and P1 (VinDr) boxes are propagated through the registered
 homography and are therefore photograph-space *reference annotations*, not independent manual
-drawings in photograph space. A single-reader photograph-space reading of 150 items, reported in
-the appendix of the paper, quantifies the agreement between the two.
+drawings in photograph space. Section 4.1 of the paper reports agreement with a radiologist's
+independent photograph-space reading of 150 items.
 
 ## What this repository redistributes
 

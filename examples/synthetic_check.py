@@ -2,7 +2,7 @@
 
 Runs without any data: builds random descriptors, boxes and a response map,
 then verifies the descriptor size, the parameter counts, the bounded update,
-the ablation masks, the folding identity and the compact-head equivalence.
+the ablation masks and the folding identity.
 """
 from __future__ import annotations
 
@@ -13,8 +13,8 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from mechloc.descriptor import N_ACTIVE, N_SLOTS, active_indices, apply_arm, build_descriptor, to_slots
-from mechloc.refiner import EviRefine, compact_head, count_parameters
+from mechloc.descriptor import N_FEATURES, apply_arm, build_descriptor
+from mechloc.refiner import EviRefine, count_parameters
 from mechloc.respalign import Adapter, adapter_parameters, fold_readout
 from mechloc.geodistill import GeoHead, distillation_loss
 
@@ -28,39 +28,34 @@ def main():
     b_resp = torch.tensor([[0.22, 0.24, 0.66, 0.78]] * n)
 
     d = torch.stack([build_descriptor(photo, response, b_resp[i], b_geo[i]) for i in range(n)])
-    assert d.shape == (n, N_ACTIVE), d.shape
-    z = to_slots(d)
-    assert z.shape == (n, N_SLOTS)
-    assert torch.count_nonzero(z[:, 55:79]) == 0 and torch.count_nonzero(z[:, 111:]) == 0
-
+    assert d.shape == (n, N_FEATURES), d.shape
     finding = torch.arange(n) % 4
     head = EviRefine()
-    assert count_parameters(head) == 2260, count_parameters(head)
-    out = head(z, finding, b_geo)
+    assert count_parameters(head) == 1556, count_parameters(head)
+    out = head(d, finding, b_geo)
     assert out.shape == (n, 4) and bool(((out[:, 2:] > out[:, :2]).all()))
 
     # The bounded update cannot move a coordinate beyond exp(+-0.5).
     with torch.no_grad():
         head.bias.fill_(20.0)
-        out_max = head(z, finding, b_geo)
+        out_max = head(d, finding, b_geo)
     v0 = torch.cat([(b_geo[:, :2] + b_geo[:, 2:]) / 2, b_geo[:, 2:] - b_geo[:, :2]], 1)
     v1 = torch.cat([(out_max[:, :2] + out_max[:, 2:]) / 2, out_max[:, 2:] - out_max[:, :2]], 1)
     ratio = (v1 / v0.clamp(min=1e-6)).max()
     assert ratio <= torch.exp(torch.tensor(0.5)) + 1e-5, ratio
 
     # Ablation masks remove exactly the intended groups.
-    zr = apply_arm(z, "without_response", b_geo)
+    zr = apply_arm(d, "without_response", b_geo)
     assert torch.count_nonzero(zr[:, 16:20]) == 0 and torch.count_nonzero(zr[:, 24:55]) == 0
     assert torch.allclose(zr[:, 20:24], b_geo)
 
-    # Compact head: dropping the 44 inert slots preserves the function.
-    keep = active_indices()
-    head2 = EviRefine(n_slots=len(keep))
-    head2.load_state_dict(compact_head(head.state_dict(), keep))
-    assert count_parameters(head2) == 1556, count_parameters(head2)
-    with torch.no_grad():
-        compact_out = head2(z[:, keep], finding, b_geo)
-    assert torch.equal(compact_out, head(z, finding, b_geo))
+    assert torch.count_nonzero(zr[:, 55:]) == 0
+    za = apply_arm(d, "without_appearance")
+    assert torch.count_nonzero(za[:, :16]) == torch.count_nonzero(za[:, 55:71]) == 0
+    assert torch.equal(za[:, 16:55], d[:, 16:55]) and torch.equal(za[:, 71:], d[:, 71:])
+    zs = apply_arm(d, "without_region")
+    assert torch.count_nonzero(zs[:, 31:55]) == torch.count_nonzero(zs[:, 71:]) == 0
+    assert torch.equal(zs[:, 55:71], d[:, 55:71])
 
     # Adapter folding reproduces the adapted readout.
     adapter = Adapter()
@@ -81,8 +76,8 @@ def main():
     target = torch.tensor([[0.25, 0.3, 0.6, 0.7]] * n)
     assert torch.isfinite(distillation_loss(geo(torch.randn(n, 1024, 7, 7)), target))
 
-    print("descriptor", tuple(d.shape), "->", tuple(z.shape))
-    print("EviRefine parameters", count_parameters(head), "compact", count_parameters(head2))
+    print("descriptor", tuple(d.shape))
+    print("EviRefine parameters", count_parameters(head))
     print("adapter parameters", adapter_parameters(), "GeoDistill", sum(p.numel() for p in geo.parameters()))
     print("all checks passed")
 

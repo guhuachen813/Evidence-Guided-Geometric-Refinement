@@ -1,44 +1,39 @@
 """Evidence descriptor for EviRefine.
 
-The descriptor has 87 active values, ordered as in Eq. (8) of the paper:
+The descriptor has 87 values, in the following order:
 
     d = [ pool(J | b_G) , q , { r(S) } , pool(J | U) , pool(M | U) ]
 
 * ``pool(J | b_G)``: 4x4 average pooling of the grayscale photograph inside the
   GeoDistill box (16 values).
-* ``q``: box-geometric vector, 15 values (Eq. 7).
+* ``q``: box-geometric vector, 15 values.
 * ``{r(S)}``: four response statistics over each of the six regions defined by
-  the two branch boxes (24 values, Eq. 6).
+  the two branch boxes (24 values).
 * ``pool(J | U)``: 4x4 average pooling of the photograph inside the enclosure of
   the union of the two boxes (16 values).
 * ``pool(M | U)``: the same pooling of the RespAlign response map (16 values).
 
-``to_slots`` places these 87 values into the 131-slot vector used by the
-released checkpoints. The remaining 44 slots are identically zero.
 """
 from __future__ import annotations
 
-import numpy as np
 import torch
 import torch.nn.functional as F
 
 EPS = 1e-9
-N_ACTIVE = 87
-N_SLOTS = 131
+N_FEATURES = 87
 
-# Active slot index ranges in the 131-slot layout.
+# Evidence groups in descriptor order.
 SL = {
     "J_G": (0, 16),
     "geo": (16, 31),
     "region": (31, 55),
-    "J_U": (79, 95),
-    "M_U": (95, 111),
+    "J_U": (55, 71),
+    "M_U": (71, 87),
 }
-INERT = [(55, 79), (111, 131)]
 
 
 def regions(b_resp: torch.Tensor, b_geo: torch.Tensor, size: int):
-    """Boolean masks for the six regions of Eq. (5), on the `size` grid."""
+    """Boolean masks for the six evidence regions on the `size` grid."""
     g = torch.zeros(size, size, dtype=torch.bool)
     r = torch.zeros(size, size, dtype=torch.bool)
     for box, mask in ((b_geo, g), (b_resp, r)):
@@ -48,7 +43,7 @@ def regions(b_resp: torch.Tensor, b_geo: torch.Tensor, size: int):
 
 
 def region_stats(M: torch.Tensor, masks) -> torch.Tensor:
-    """Eq. (6): area fraction, mean, max and share of total response."""
+    """Area fraction, mean, max and share of total response."""
     total = float(M.sum()) + EPS
     out = []
     for m in masks:
@@ -62,7 +57,7 @@ def region_stats(M: torch.Tensor, masks) -> torch.Tensor:
 
 
 def geometry_vector(b_resp: torch.Tensor, b_geo: torch.Tensor) -> torch.Tensor:
-    """Eq. (7): corners of both boxes, center offset, log size ratio, IoU, areas."""
+    """Corners of both boxes, center offset, log size ratio, IoU, areas."""
     def wh(b):
         return b[2:] - b[:2]
 
@@ -115,19 +110,7 @@ def build_descriptor(photo: torch.Tensor, response: torch.Tensor,
     ]).float()  # 16 + 15 + 24 + 16 + 16 = 87
 
 
-def to_slots(d: torch.Tensor) -> torch.Tensor:
-    """Place an (N, 87) descriptor into the (N, 131) slot layout."""
-    n = d.shape[0]
-    z = torch.zeros(n, N_SLOTS, dtype=d.dtype, device=d.device)
-    z[:, 0:16] = d[:, 0:16]
-    z[:, 16:31] = d[:, 16:31]
-    z[:, 31:55] = d[:, 31:55]
-    z[:, 79:95] = d[:, 55:71]
-    z[:, 95:111] = d[:, 71:87]
-    return z
-
-
-# Ablation arms of Section 4.5, expressed on the slot layout.
+# Ablation arms of Section 4.5.
 ARMS = {
     "complete": [],
     "without_appearance": [SL["J_G"], SL["J_U"]],
@@ -140,7 +123,7 @@ def apply_arm(z: torch.Tensor, arm: str, b_geo: torch.Tensor | None = None) -> t
     """Zero the evidence groups removed by an ablation arm.
 
     The response-removal arm keeps the four GeoDistill coordinates inside the
-    geometric vector and zeroes the remaining ten entries.
+    geometric vector and zeroes the remaining eleven entries.
     """
     z = z.clone()
     for lo, hi in ARMS[arm]:
@@ -150,10 +133,3 @@ def apply_arm(z: torch.Tensor, arm: str, b_geo: torch.Tensor | None = None) -> t
             raise ValueError("without_response needs the GeoDistill box")
         z[:, 20:24] = b_geo
     return z
-
-
-def active_indices() -> list[int]:
-    idx = []
-    for lo, hi in SL.values():
-        idx += list(range(lo, hi))
-    return idx
