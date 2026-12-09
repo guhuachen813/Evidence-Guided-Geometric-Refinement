@@ -11,7 +11,7 @@ frozen, finding-specific DenseNet-121 features:
 | **EviRefine** | evidence-guided correction | bounded update of `b_G` using box agreement, regional responses and local appearance |
 
 The repository contains the model, descriptor, loss, attribution, metric and resampling code
-used for the reported experiments, together with the frozen aggregate result tables.
+used for the reported experiments. Trained checkpoints are not included.
 
 ## Layout
 
@@ -26,7 +26,6 @@ src/mechloc/
   train_refiner.py training entry point for EviRefine
 examples/
   synthetic_check.py   runs the components on synthetic tensors, no data required
-results/               frozen aggregate tables from the reported evaluation
 docs/data.md           cohorts, registration and what is redistributed
 ```
 
@@ -52,21 +51,11 @@ python src/mechloc/train_refiner.py \
     --samples evidence_train.csv --features evidence_train.npz --out checkpoints/
 ```
 
-The protocol follows the paper: full-batch Adam (learning rate 0.01, weight decay 0.001), up to
-300 epochs, early stopping every five epochs with patience 8, a three-fold median epoch count,
-and seeds 42, 7 and 13.
-
-## Results
-
-`results/` holds the aggregate tables behind the reported numbers:
-
-- `block_summary.csv` — five evaluation blocks, eight baselines and EGRLoc, five metrics.
-- `ablation_summary.csv`, `ablation_ci.csv` — evidence ablations and paired intervals.
-- `efficiency.csv` — historical eager benchmark results. See the paper's efficiency table for
-  CUDA Graph timings and the compact head's parameter count.
-
-The frozen CSVs retain their original method labels for reproducibility (`MechLoc` denotes EGRLoc).
-Per-photograph predictions can be regenerated with access to the corresponding image cohorts and fitted weights.
+The fitting protocol uses full-batch Adam (learning rate 0.01, weight decay 0.001), up to
+300 epochs, early stopping every five epochs with patience 8, and a three-fold median epoch count.
+The reported three-seed evaluation uses refiner seeds 42, 7 and 13, with both upstream branches held fixed.
+Trained EviRefine checkpoints are not included. Per-photograph predictions can be regenerated
+with access to the corresponding image cohorts, prepared evidence inputs and fitted model artifacts.
 
 ## Data
 

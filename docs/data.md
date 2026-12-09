@@ -28,8 +28,7 @@ independent photograph-space reading of 150 items.
 
 ## What this repository redistributes
 
-Only code and aggregate result tables. The photographs, digital images, homographies, per-record
-descriptors and per-photograph predictions are not included: they either belong to third-party
-datasets with their own access conditions or contain acquisition material from the study
-participants. The descriptors can be regenerated with the pipeline described in the paper and in
-`src/mechloc/descriptor.py`.
+The repository provides the reference code and a synthetic self-check. Trained checkpoints,
+photographs, digital images, homographies, per-record descriptors and per-photograph predictions
+are not included. The descriptors can be regenerated from authorized data using the pipeline
+described in the paper and in `src/mechloc/descriptor.py`.
