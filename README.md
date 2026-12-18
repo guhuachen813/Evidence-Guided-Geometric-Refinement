@@ -79,21 +79,22 @@ python src/mechloc/evaluate_thresholds.py --samples heldout.csv \
 
 The CSV uses `ds`, `finding`, `patient` (the grouping ID), `key` (photo ID), `gt` (JSON list of 224-grid pixel boxes with exclusive upper bounds), and `train` for fitting. The training archive uses `z` (87 raw descriptor values), `b_geo` and `b_resp` (normalized corner boxes). The evaluation archive uses `photo` (grayscale), `response` (frozen normalized inference map) and `b_geo`, in CSV row order. Use held-out records only for the scoring command. If the CSV includes `train`, the evaluator rejects training rows. Both entry points exclude and count records without a valid positive reference.
 
-The refinement defaults are seeds 42, 7, 13, 17, 29; full-batch Adam; and three group-preserving folds for epoch selection. `--arm` selects `complete`, `without_appearance`, `without_response`, `without_region` or `constant_residual`. Train an independent checkpoint for each ablation. The training entry point masks raw descriptors before fitting their standardization; `EviRefine` also masks removed standardized slots at inference. The `without_response` arm keeps the standardized GeoDistill coordinates and the base-box appearance.
+The refinement defaults are seeds 42, 7, 13, 17, 29; full-batch Adam; and three group-preserving folds for epoch selection. `--arm` selects `complete`, `without_appearance`, `without_response`, `without_region` or `constant_residual`. Train an independent checkpoint for each ablation. The training entry point masks raw descriptors before fitting their standardization; `EviRefine` also masks removed standardized slots at inference. The `without_region` arm removes both the 24 regional statistics and the 16 pooled response values, retaining box geometry and grayscale features. The `without_response` arm keeps the standardized GeoDistill coordinates and the base-box appearance.
 
 The evaluator reruns response-box decoding, descriptor construction and refinement at each of the 19 decode thresholds (`0.05` to `0.95`). It reports per-photo fixed IoU, NCD and IoR at `0.45` plus O-IoU (maximum) and T-IoU (mean) over the sweep. IoU and IoR independently maximize overlap over valid reference boxes. NCD uses a highest-IoU reference, breaking ties by the smaller normalized center distance. `metrics.acc_curve` is a separate success curve over IoU decision thresholds for fixed predictions.
 
 ## Aggregation and intervals
 
-For Table 1 and each Figure 8 setting, average per photograph within the grouping key, average grouping keys in each digital-source–finding cell, then average sources within each finding and take the four-finding macro mean. Figure 8 additionally averages settings equally. Tables 2 and 4 retain source–finding cell equal weighting (`weighting='cell'`). These are reporting conventions; the refinement training loss retains the study's cell weights.
+For each within-cohort or transfer setting, average per photograph within the grouping key, average grouping keys in each digital-source–finding cell, then average sources within each finding and take the four-finding macro mean. Figure 8 additionally averages settings equally. Use `weighting='finding'` (the default) and require all four findings for the manuscript comparisons. `weighting='cell'` is available only to reproduce older summaries. These are reporting conventions; the refinement training loss retains the study's cell weights.
 
-Call `stats.aggregate` on a single setting/method/seed, with `key='patient'` if that column holds the grouping ID. Call `stats.paired_intervals` on one setting with `group='patient', photo='key'` to average seeds per photograph, match methods, and share bootstrap multiplicities across findings within each digital source. For Table 1, explicitly require all five seeds and all four findings. For example, concatenate both methods' per-photograph scores with `arm` and `seed` columns, then pass one setting:
+Call `stats.aggregate` on a single setting/method/seed, with `key='patient'` if that column holds the grouping ID. Call `stats.paired_intervals` on one setting with `group='patient', photo='key'` to average seeds per photograph, match methods, and share bootstrap multiplicities across findings within each digital source. For the five-seed comparisons, explicitly require all five seeds and all four findings. For example, concatenate both methods' per-photograph scores with `arm` and `seed` columns, then pass one setting:
 
 ```python
 from mechloc.stats import aggregate, paired_intervals
 
 # For a single method and seed:
-mean_iou = aggregate(single_arm_seed, metric='iou45', key='patient')
+mean_iou = aggregate(single_arm_seed, metric='iou45', key='patient',
+                     expected_findings=['cardi', 'eff', 'atel', 'ede'])
 # For both methods and all five seeds:
 ci = paired_intervals(scores, ['iou45', 'o_iou', 't_iou', 'ncd', 'ior'],
                       full='EGRLoc', base='LayerCAM', group='patient', photo='key',
