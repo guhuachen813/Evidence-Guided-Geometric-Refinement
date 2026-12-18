@@ -7,16 +7,22 @@ import numpy as np
 import pandas as pd
 
 
-def _weights(cells: pd.MultiIndex, weighting: str) -> np.ndarray:
+def _weights(cells: pd.MultiIndex, weighting: str = 'finding') -> np.ndarray:
+    """Give each finding equal weight, split over its eligible digital sources.
+
+    For the four-finding evaluation, a finding represented by one source
+    receives 1/4; with two sources each receives 1/8. Both point estimates
+    and paired bootstrap replicates use these same weights.
+    """
     if not len(cells):
         raise ValueError('no eligible source–finding cells')
-    if weighting == 'cell':
+    if weighting == 'finding':
+        findings = cells.get_level_values('finding')
+        sources_per_finding = findings.value_counts()
+        return 1 / (len(sources_per_finding) * sources_per_finding.loc[findings].to_numpy())
+    if weighting == 'cell':  # Explicit opt-in for historical summaries only.
         return np.full(len(cells), 1 / len(cells))
-    if weighting != 'finding':
-        raise ValueError("weighting must be 'finding' or 'cell'")
-    fs = cells.get_level_values('finding')
-    counts = fs.value_counts()
-    return 1 / (len(counts) * counts.loc[fs].to_numpy())
+    raise ValueError("weighting must be 'finding' or 'cell'")
 
 
 def _check_findings(cells, expected_findings):
@@ -30,8 +36,9 @@ def aggregate(df: pd.DataFrame, metric: str = 'iou', key: str = 'key', *,
               weighting: str = 'finding', expected_findings=None) -> float:
     """Average views within group, groups within cell, sources within finding.
 
-    Pass ``key='pid'`` when the grouping key and photograph ID differ. Use
-    ``weighting='cell'`` for the historical transfer/GT-control summaries.
+    Pass ``key='pid'`` when the grouping key and photograph ID differ. Set
+    ``expected_findings=['cardi', 'eff', 'atel', 'ede']`` to require all four.
+    ``weighting='cell'`` reproduces the legacy equal-cell average only.
     Filter to one setting, method and (if applicable) seed before calling.
     """
     data = df.loc[np.isfinite(df[metric]), ['ds', 'finding', key, metric]]
