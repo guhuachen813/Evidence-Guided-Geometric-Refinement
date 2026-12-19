@@ -61,8 +61,8 @@ def main():
     n = 5
     photo = torch.rand(224, 224)
     response = torch.rand(224, 224)
-    b_geo = torch.tensor([[0.20, 0.25, 0.70, 0.80]] * n)
-    b_resp = torch.tensor([[0.22, 0.24, 0.66, 0.78]] * n)
+    b_geo = torch.tensor([[45, 56, 157, 179]] * n, dtype=photo.dtype) / 224
+    b_resp = torch.tensor([[49, 54, 148, 175]] * n, dtype=photo.dtype) / 224
 
     d = torch.stack([build_descriptor(photo, response, b_resp[i], b_geo[i]) for i in range(n)])
     assert d.shape == (n, N_FEATURES), d.shape

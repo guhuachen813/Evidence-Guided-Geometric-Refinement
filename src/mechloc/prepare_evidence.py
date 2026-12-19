@@ -10,7 +10,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mechloc.cache_io import DESCRIPTOR_VERSION, read_keyed_arrays, read_samples, sample_ids  # noqa: E402
-from mechloc.descriptor import build_descriptor  # noqa: E402
+from mechloc.descriptor import DESCRIPTOR_VERSIONS, build_descriptor  # noqa: E402
 from mechloc.metrics import SIZE, quant  # noqa: E402
 from mechloc.respalign import TAU, decode_box  # noqa: E402
 
@@ -34,10 +34,10 @@ def quantize_geo(box, photo):
     return photo.new_tensor(quant(box, size=photo.shape[-1]))
 
 
-def evidence_at(photo, response, b_geo, tau=TAU):
+def evidence_at(photo, response, b_geo, tau=TAU, *, version=DESCRIPTOR_VERSION):
     """Construct evidence given an already-quantized geometric box."""
     b_resp = decode_box(response, tau)
-    return build_descriptor(photo, response, b_resp, b_geo), b_resp
+    return build_descriptor(photo, response, b_resp, b_geo, version=version), b_resp
 
 
 def main():
@@ -45,14 +45,15 @@ def main():
     ap.add_argument("--samples", type=Path, required=True)
     ap.add_argument("--maps", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--descriptor-version", choices=DESCRIPTOR_VERSIONS, default=DESCRIPTOR_VERSION)
     args = ap.parse_args()
     frame = read_samples(args.samples)
     photo, response, geo = load_maps(args.maps, frame)
     geo = quantize_geo(geo, photo)
-    descriptors, boxes = zip(*(evidence_at(p, r, b) for p, r, b in zip(photo, response, geo)))
+    descriptors, boxes = zip(*(evidence_at(p, r, b, version=args.descriptor_version) for p, r, b in zip(photo, response, geo)))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(args.out, sample_ids=sample_ids(frame), grid_size=SIZE,
-                        descriptor_version=DESCRIPTOR_VERSION, z=torch.stack(descriptors).numpy(),
+                        descriptor_version=args.descriptor_version, z=torch.stack(descriptors).numpy(),
                         b_resp=torch.stack(boxes).numpy(), b_geo=geo.numpy())
 
 

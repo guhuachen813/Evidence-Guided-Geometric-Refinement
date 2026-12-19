@@ -22,6 +22,60 @@ class ReproductionTests(unittest.TestCase):
         torch.set_num_threads(2)
         torch.manual_seed(42)
 
+    def test_integer_descriptor_uses_same_pixel_for_mask_and_pool(self):
+        from mechloc.descriptor import LEGACY_DESCRIPTOR, SL, build_descriptor, regions
+        b = torch.tensor([3, 3, 4, 4], dtype=torch.float32) / 224
+        m = torch.zeros(224, 224)
+        m[3, 3] = 1
+        self.assertEqual(regions(b, b, 224, version=LEGACY_DESCRIPTOR)[0].nonzero().tolist(), [[4, 4]])
+        self.assertEqual(regions(b, b, 224)[0].nonzero().tolist(), [[3, 3]])
+        z = build_descriptor(m, m, b, b)
+        for group in ('J_G', 'J_U', 'M_U'):
+            lo, hi = SL[group]
+            torch.testing.assert_close(z[lo:hi], torch.ones(16))
+        torch.testing.assert_close(z[32:35], torch.ones(3))
+        legacy = build_descriptor(m, m, b, b, version=LEGACY_DESCRIPTOR)
+        torch.testing.assert_close(legacy[32:35], torch.zeros(3))
+        with self.assertRaisesRegex(ValueError, 'quantized'):
+            build_descriptor(m, m, b, b + .0001)
+
+    def test_half_open_masks_and_crops_cover_every_grid_boundary(self):
+        from mechloc.descriptor import _crop_pool, regions
+        size = 224
+        m = torch.arange(size * size, dtype=torch.float32).reshape(size, size)
+        # All 225 possible endpoints, including 0 and 224, occur on both axes.
+        for x in range(size):
+            y = size - 1 - x
+            b = torch.tensor([x, y, x + 1, y + 1], dtype=torch.float32) / size
+            with self.subTest(x=x, y=y):
+                r, g, both, only_r, only_g, union = regions(b, b, size)
+                for mask in (r, g, both, union):
+                    self.assertEqual(mask.nonzero().tolist(), [[y, x]])
+                self.assertFalse((only_r | only_g).any())
+                torch.testing.assert_close(_crop_pool(m, b), m[y, x].expand(16), rtol=0, atol=0)
+
+    def test_descriptor_pooling_uses_integer_base_and_union_bounds(self):
+        from mechloc.descriptor import SL, build_descriptor, regions
+        size = 224
+        # These left/top and right/bottom endpoints exposed legacy floor/ceil drift.
+        b_geo = torch.tensor([31, 62, 57, 114], dtype=torch.float32) / size
+        b_resp = torch.tensor([33, 64, 57, 121], dtype=torch.float32) / size
+        photo = torch.rand(size, size)
+        response = torch.rand_like(photo)
+        g = torch.zeros_like(photo, dtype=torch.bool)
+        r = torch.zeros_like(g)
+        g[62:114, 31:57] = True
+        r[64:121, 33:57] = True
+        for got, want in zip(regions(b_resp, b_geo, size), (r, g, r & g, r & ~g, g & ~r, r | g)):
+            self.assertTrue(torch.equal(got, want))
+        z = build_descriptor(photo, response, b_resp, b_geo)
+        for group, crop in [('J_G', photo[62:114, 31:57]),
+                            ('J_U', photo[62:121, 31:57]),
+                            ('M_U', response[62:121, 31:57])]:
+            lo, hi = SL[group]
+            want = torch.nn.functional.adaptive_avg_pool2d(crop[None, None], 4).flatten()
+            torch.testing.assert_close(z[lo:hi], want, rtol=0, atol=0)
+
     def test_split_audit_uses_original_identity_and_keeps_unavailable_roles(self):
         from mechloc.audit_partitions import FIELDS, audit
         setting = 'P70-to-R80'
@@ -229,7 +283,7 @@ class ReproductionTests(unittest.TestCase):
                               train=[False, True])).to_csv(d/'meta.csv', index=False)
             np.savez(d/'evidence.npz', z=np.stack([np.zeros(87), np.ones(87)]),
                      sample_ids=np.array([['A','k0','cardi'], ['A','k1','cardi']]),
-                     descriptor_version='legacy-float-v1', grid_size=224,
+                     descriptor_version='integer-half-open-v2', grid_size=224,
                      b_geo=np.tile(np.array([45,45,134,134])/224, (2,1)),
                      b_resp=np.tile(np.array([45,45,134,134])/224, (2,1)))
             with self.assertWarns(UserWarning):

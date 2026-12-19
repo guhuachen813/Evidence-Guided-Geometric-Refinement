@@ -28,14 +28,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from mechloc.cache_io import DESCRIPTOR_VERSION, read_keyed_arrays, read_samples, require_grid_boxes  # noqa: E402
 from mechloc.geodistill import giou  # noqa: E402
-from mechloc.descriptor import ARMS, N_FEATURES, apply_arm  # noqa: E402
+from mechloc.descriptor import ARMS, DESCRIPTOR_VERSIONS, N_FEATURES, apply_arm  # noqa: E402
 from mechloc.metrics import SIZE, best_iou, valid_references  # noqa: E402
 from mechloc.refiner import FINDINGS, EviRefine  # noqa: E402
 
 
-def load(samples: Path, features: Path):
+def load(samples: Path, features: Path, *, version=DESCRIPTOR_VERSION):
     meta = read_samples(samples, required=("patient", "gt", "train"))
-    arr = read_keyed_arrays(features, meta, ("z", "b_geo", "b_resp"), evidence=True)
+    arr = read_keyed_arrays(features, meta, ("z", "b_geo", "b_resp"), evidence=True, version=version)
     for name, width in (("z", N_FEATURES), ("b_geo", 4), ("b_resp", 4)):
         if arr[name].shape != (len(meta), width):
             raise ValueError(f"{name} must have shape ({len(meta)}, {width}); got {arr[name].shape}")
@@ -165,11 +165,12 @@ def main():
     ap.add_argument("--arm", choices=(*ARMS, "constant_residual"), default="complete")
     ap.add_argument("--folds", type=int, default=3)
     ap.add_argument("--max-epochs", type=int, default=300)
+    ap.add_argument("--descriptor-version", choices=DESCRIPTOR_VERSIONS, default=DESCRIPTOR_VERSION)
     args = ap.parse_args()
 
     if args.folds < 2 or args.max_epochs < 5:
         ap.error("need at least two folds and five epochs for validation")
-    meta, arr, gts, finding = load(args.samples, args.features)
+    meta, arr, gts, finding = load(args.samples, args.features, version=args.descriptor_version)
     gt = target_tensor(gts, SIZE)
     dev = np.flatnonzero(meta.train.to_numpy())
     z = torch.tensor(arr["z"], dtype=torch.float32)
@@ -216,7 +217,7 @@ def main():
         fit(model, x, finding, b_geo, gt, meta, dev, None, locked)
         stem = "refiner" if args.arm == "complete" else f"refiner_{args.arm}"
         torch.save({"state": model.state_dict(), "mu": mu, "sd": sd, "arm": args.arm,
-                    "descriptor_version": DESCRIPTOR_VERSION, "grid_size": SIZE},
+                    "descriptor_version": args.descriptor_version, "grid_size": SIZE},
                    args.out / f"{stem}_{seed}.pt")
         print(f"seed {seed}: folds {epochs}, locked {locked}")
 

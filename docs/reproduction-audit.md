@@ -95,3 +95,24 @@ requires the original keyed pair list, registration/teacher results and
 support-mask cache, or independently validated regenerations of those items.
 In particular, the archived CXP support mask is not interchangeable with the
 P70/R80 digital rectangular prior, or with the separate MedSAM+CAM baseline.
+
+## Descriptor compatibility
+
+`legacy-float-v1` is the descriptor used by the archived recipe. Its region masks
+compare a float64 normalized pixel grid against stored float32 box endpoints;
+its pooling slices use the historical floor/ceil conversion. The resulting
+extents can differ by a pixel from an exact integer half-open box. In the
+456 P70-to-P70 holdout records, the extent differed for 361 response masks,
+418 geometric masks and 34 geometric crops. These are extent counts, **not**
+counts of changed predictions or estimates of an IoU effect.
+
+`integer-half-open-v2` is the default for new evidence and refiner fitting.
+Masks and pooling use the same integer half-open pixel coordinates. For the
+archived recipe, pass `--descriptor-version legacy-float-v1` to both
+`prepare_evidence.py` and `train_refiner.py`. Newly fitted checkpoints record
+the version for `evaluate_thresholds.py` to follow automatically; checkpoints
+without descriptor metadata are treated as v1.
+A comparison using frozen weights should explicitly keep those weights and
+normalization fixed and regenerate descriptors from the same photo/response
+maps; it is a sensitivity diagnostic, separate from refitting with v2.
+No v2 score has been substituted into a manuscript table.

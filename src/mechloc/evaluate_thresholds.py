@@ -12,20 +12,20 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mechloc.cache_io import DESCRIPTOR_VERSION, read_samples  # noqa: E402
-from mechloc.descriptor import ARMS, N_FEATURES, apply_arm  # noqa: E402
+from mechloc.descriptor import ARMS, DESCRIPTOR_VERSIONS, LEGACY_DESCRIPTOR, N_FEATURES, apply_arm  # noqa: E402
 from mechloc.prepare_evidence import evidence_at, load_maps, quantize_geo  # noqa: E402
 from mechloc.metrics import SIZE, threshold_ious, valid_references  # noqa: E402
 from mechloc.refiner import EviRefine, FINDINGS  # noqa: E402
 
 
 @torch.no_grad()
-def evaluate_photo(photo, response, b_geo, finding, refs, model, mu, sd):
+def evaluate_photo(photo, response, b_geo, finding, refs, model, mu, sd, *, version=DESCRIPTOR_VERSION):
     """Use one fixed response/GeoDistill pass; rerun decoding and refinement per threshold."""
     b_geo = quantize_geo(b_geo, photo)[None]
     fi = torch.tensor([FINDINGS.index(finding)])
 
     def predict(tau):
-        z, _ = evidence_at(photo, response, b_geo[0], tau)
+        z, _ = evidence_at(photo, response, b_geo[0], tau, version=version)
         z = z[None]
         if model.arms in ARMS:
             z = apply_arm(z, model.arms, b_geo)
@@ -51,7 +51,9 @@ def main():
     photos, responses, b_geo = load_maps(args.maps, frame)
     n = len(frame)
     ck = torch.load(args.checkpoint, map_location='cpu', weights_only=True)
-    if ck.get('descriptor_version', DESCRIPTOR_VERSION) != DESCRIPTOR_VERSION or ck.get('grid_size', SIZE) != SIZE:
+    # Untagged checkpoints predate integer pixel sampling.
+    version = ck.get('descriptor_version', LEGACY_DESCRIPTOR)
+    if version not in DESCRIPTOR_VERSIONS or ck.get('grid_size', SIZE) != SIZE:
         ap.error('checkpoint does not match this descriptor version or grid size')
     model = EviRefine(arms=ck.get('arm', 'complete')).eval()
     model.load_state_dict(ck['state'])
@@ -67,7 +69,7 @@ def main():
         gts = json.loads(raw) if isinstance(raw, str) and raw.strip() else None
         refs = valid_references(np.asarray([] if gts is None else gts, dtype=float) / SIZE)
         if len(refs):
-            scores = evaluate_photo(photos[i], responses[i], b_geo[i], row['finding'], refs, model, mu, sd)
+            scores = evaluate_photo(photos[i], responses[i], b_geo[i], row['finding'], refs, model, mu, sd, version=version)
             scores['curve'] = json.dumps(scores['curve'])
             results.append({k: row[k] for k in ('ds', 'finding', 'patient', 'key') if k in row} | scores)
     if not results:

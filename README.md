@@ -94,12 +94,17 @@ scores, explicitly set identity columns to string dtype as well.
 
 `prepare_evidence.py` decodes response boxes at 0.45 and quantizes GeoDistill
 boxes on the 224-pixel grid before using the same descriptor extraction as
-threshold evaluation. Its output records `grid_size=224` and
-`descriptor_version=legacy-float-v1`; training validates those fields and the
-pixel endpoints. This version preserves the historic floating-point mask and
-pooling conventions for compatibility. Unkeyed archives must be rebuilt from
-verified per-row identities; do not attach CSV keys to a cache of unknown
-order. Cache identity checks do not attest to how an external cache was made.
+threshold evaluation. Its output records `grid_size=224` and defaults to
+`descriptor_version=integer-half-open-v2`; training validates those fields and
+that the box endpoints lie on the pixel grid. Region masks and pooling crops
+use the same integer half-open coordinates. To reproduce historical features
+and fitting, pass `--descriptor-version legacy-float-v1` to both preparation
+and fitting. Evaluation follows the checkpoint's descriptor version; untagged
+historical checkpoints use v1. Rebuild v2 evidence and refit EviRefine rather
+than mixing v2 inputs with legacy weights or descriptor statistics. Unkeyed
+archives must be rebuilt from verified per-row identities; do not attach CSV
+keys to a cache of unknown order. Cache identity checks do not attest to how an
+external cache was made.
 
 The evaluator reruns response-box decoding, descriptor construction and refinement at each of the 19 decode thresholds (`0.05` to `0.95`). It reports per-photo fixed IoU, NCD and IoR at `0.45` plus O-IoU (maximum) and T-IoU (mean) over the sweep. IoU and IoR independently maximize overlap over valid reference boxes. NCD uses a highest-IoU reference, breaking ties by the smaller normalized center distance. `metrics.acc_curve` is a separate success curve over IoU decision thresholds for fixed predictions.
 
@@ -110,7 +115,8 @@ from the already distilled geometry head. It trains only the head on cached
 frozen photograph features, using the same propagated-reference budget as
 EviRefine. It does not use an evaluation fold for training or epoch selection.
 See [historical protocol and required artifacts](docs/reproduction-audit.md)
-for a command, the CXP support-mask recipe, and the available split checks.
+for a command, the CXP support-mask recipe, the available split checks, and
+how to reproduce the archived pixel-grid descriptor.
 
 ## Aggregation and intervals
 
