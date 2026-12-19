@@ -71,30 +71,58 @@ The objective uses 1.5× paired CAM MSE, positive-class probability MSE, outside
 ## EviRefine and threshold evaluation
 
 ```bash
+python src/mechloc/prepare_evidence.py --samples evidence_train.csv \
+    --maps training_maps.npz --out evidence_train.npz
 python src/mechloc/train_refiner.py --samples evidence_train.csv \
     --features evidence_train.npz --out checkpoints/
 python src/mechloc/evaluate_thresholds.py --samples heldout.csv \
     --maps heldout_maps.npz --checkpoint checkpoints/refiner_42.pt --out heldout_metrics.csv
 ```
 
-The CSV uses `ds`, `finding`, `patient` (the grouping ID), `key` (photo ID), `gt` (JSON list of 224-grid pixel boxes with exclusive upper bounds), and `train` for fitting. The training archive uses `z` (87 raw descriptor values), `b_geo` and `b_resp` (normalized corner boxes). The evaluation archive uses `photo` (grayscale), `response` (frozen normalized inference map) and `b_geo`, in CSV row order. Use held-out records only for the scoring command. If the CSV includes `train`, the evaluator rejects training rows. Both entry points exclude and count records without a valid positive reference.
+The CSV uses `ds`, `finding`, `patient` (the grouping ID), `key` (photo ID), `gt` (JSON list of 224-grid pixel boxes with exclusive upper bounds), and `train` for fitting. The training archive uses `z` (87 raw descriptor values), `b_geo` and `b_resp` (normalized corner boxes). The evaluation archive uses `photo` (grayscale), `response` (frozen normalized inference map) and `b_geo`, in the archive’s `sample_ids` order. Use held-out records only for the scoring command. If the CSV includes `train`, the evaluator rejects training rows. Both entry points exclude and count records without a valid positive reference.
 
-The refinement defaults are seeds 42, 7, 13, 17, 29; full-batch Adam; and three group-preserving folds for epoch selection. `--arm` selects `complete`, `without_appearance`, `without_response`, `without_region` or `constant_residual`. Train an independent checkpoint for each ablation. The training entry point masks raw descriptors before fitting their standardization; `EviRefine` also masks removed standardized slots at inference. The `without_region` arm removes both the 24 regional statistics and the 16 pooled response values, retaining box geometry and grayscale features. The `without_response` arm keeps the standardized GeoDistill coordinates and the base-box appearance.
+The refinement defaults are seeds 42, 7, 13, 17, 29; full-batch Adam; and three group-preserving folds for epoch selection. `--arm` selects `complete`, `without_appearance`, `without_response`, `without_region` or `constant_residual`. Train an independent checkpoint for each ablation. The training entry point masks raw descriptors before fitting their standardization; `EviRefine` also masks removed standardized slots at inference. The `without_response` arm keeps the standardized GeoDistill coordinates and the base-box appearance.
+
+Both commands take keyed caches. Each NPZ contains `sample_ids`, an `(N,3)`
+Unicode array in `ds, key, finding` order; every payload array follows the
+order of those NPZ keys. The readers match the CSV and NPZ by exact text keys,
+independent of file order, and reject missing, extra, blank or duplicate keys.
+The CLI preserves leading zeros in textual CSV identifiers. Training also
+requires `patient` and `train`; the evaluator requires `gt` and rejects `train`
+rows if a split column is present. For downstream pandas reads of exported
+scores, explicitly set identity columns to string dtype as well.
+
+`prepare_evidence.py` decodes response boxes at 0.45 and quantizes GeoDistill
+boxes on the 224-pixel grid before using the same descriptor extraction as
+threshold evaluation. Its output records `grid_size=224` and
+`descriptor_version=legacy-float-v1`; training validates those fields and the
+pixel endpoints. This version preserves the historic floating-point mask and
+pooling conventions for compatibility. Unkeyed archives must be rebuilt from
+verified per-row identities; do not attach CSV keys to a cache of unknown
+order. Cache identity checks do not attest to how an external cache was made.
 
 The evaluator reruns response-box decoding, descriptor construction and refinement at each of the 19 decode thresholds (`0.05` to `0.95`). It reports per-photo fixed IoU, NCD and IoR at `0.45` plus O-IoU (maximum) and T-IoU (mean) over the sweep. IoU and IoR independently maximize overlap over valid reference boxes. NCD uses a highest-IoU reference, breaking ties by the smaller normalized center distance. `metrics.acc_curve` is a separate success curve over IoU decision thresholds for fixed predictions.
 
+## Matched-reference-budget control and reproduction scope
+
+`fit_geodistill_control.py` fits the Table 3 direct-GeoDistill control, starting
+from the already distilled geometry head. It trains only the head on cached
+frozen photograph features, using the same propagated-reference budget as
+EviRefine. It does not use an evaluation fold for training or epoch selection.
+See [historical protocol and required artifacts](docs/reproduction-audit.md)
+for a command, the CXP support-mask recipe, and the available split checks.
+
 ## Aggregation and intervals
 
-For each within-cohort or transfer setting, average per photograph within the grouping key, average grouping keys in each digital-source–finding cell, then average sources within each finding and take the four-finding macro mean. Figure 8 additionally averages settings equally. Use `weighting='finding'` (the default) and require all four findings for the manuscript comparisons. `weighting='cell'` is available only to reproduce older summaries. These are reporting conventions; the refinement training loss retains the study's cell weights.
+For Table 1 and each Figure 8 setting, average per photograph within the grouping key, average grouping keys in each digital-source–finding cell, then average sources within each finding and take the four-finding macro mean. Figure 8 additionally averages settings equally. Tables 2 and 4 retain source–finding cell equal weighting (`weighting='cell'`). These are reporting conventions; the refinement training loss retains the study's cell weights.
 
-Call `stats.aggregate` on a single setting/method/seed, with `key='patient'` if that column holds the grouping ID. Call `stats.paired_intervals` on one setting with `group='patient', photo='key'` to average seeds per photograph, match methods, and share bootstrap multiplicities across findings within each digital source. For the five-seed comparisons, explicitly require all five seeds and all four findings. For example, concatenate both methods' per-photograph scores with `arm` and `seed` columns, then pass one setting:
+Call `stats.aggregate` on a single setting/method/seed, with `key='patient'` if that column holds the grouping ID. Call `stats.paired_intervals` on one setting with `group='patient', photo='key'` to average seeds per photograph, match methods, and share bootstrap multiplicities across findings within each digital source. For Table 1, explicitly require all five seeds and all four findings. For example, concatenate both methods' per-photograph scores with `arm` and `seed` columns, then pass one setting:
 
 ```python
 from mechloc.stats import aggregate, paired_intervals
 
 # For a single method and seed:
-mean_iou = aggregate(single_arm_seed, metric='iou45', key='patient',
-                     expected_findings=['cardi', 'eff', 'atel', 'ede'])
+mean_iou = aggregate(single_arm_seed, metric='iou45', key='patient')
 # For both methods and all five seeds:
 ci = paired_intervals(scores, ['iou45', 'o_iou', 't_iou', 'ncd', 'ior'],
                       full='EGRLoc', base='LayerCAM', group='patient', photo='key',
@@ -109,7 +137,3 @@ In exploratory partial data, the function warns about incomplete pairs and exclu
 ## Data and license
 
 See [data access and reference annotations](docs/data.md). Requests for the collected photographs are subject to authorization for the relevant source datasets and applicable provider terms. No research data or fitted checkpoints are redistributed in the public repository. The repository code is licensed under the [MIT License](LICENSE). This license does not grant rights to third-party datasets, photographs, or model weights.
-
-## Declaration of AI-assisted research code development
-
-The authors used artificial intelligence tools to assist in the development of research code. All AI-assisted text and code were reviewed, revised, and validated by the authors. The authors made all decisions regarding the research design, experiments, analysis, interpretation, and scientific claims, and take full responsibility for the content of this work.

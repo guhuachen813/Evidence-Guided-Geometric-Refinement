@@ -48,21 +48,24 @@ def transport_box(box: torch.Tensor, H: np.ndarray, size: int = 224) -> torch.Te
 
 
 def giou(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-    """Generalized IoU for normalized corner boxes."""
-    ix0 = torch.maximum(pred[:, 0], target[:, 0])
-    iy0 = torch.maximum(pred[:, 1], target[:, 1])
-    ix1 = torch.minimum(pred[:, 2], target[:, 2])
-    iy1 = torch.minimum(pred[:, 3], target[:, 3])
-    inter = (ix1 - ix0).clamp(min=0) * (iy1 - iy0).clamp(min=0)
-    ap = (pred[:, 2] - pred[:, 0]).clamp(min=0) * (pred[:, 3] - pred[:, 1]).clamp(min=0)
-    at = (target[:, 2] - target[:, 0]).clamp(min=0) * (target[:, 3] - target[:, 1]).clamp(min=0)
-    union = (ap + at - inter).clamp_min(1e-8)
-    cx0 = torch.minimum(pred[:, 0], target[:, 0])
-    cy0 = torch.minimum(pred[:, 1], target[:, 1])
-    cx1 = torch.maximum(pred[:, 2], target[:, 2])
-    cy1 = torch.maximum(pred[:, 3], target[:, 3])
-    hull = (cx1 - cx0).clamp_min(1e-8) * (cy1 - cy0).clamp_min(1e-8)
-    return inter / union - (hull - union) / hull
+    """Generalized IoU for broadcastable (..., 4) corner boxes."""
+    if pred.dtype in (torch.float16, torch.bfloat16) or target.dtype in (torch.float16, torch.bfloat16):
+        pred = pred.to(torch.promote_types(pred.dtype, torch.float32))
+        target = target.to(torch.promote_types(target.dtype, torch.float32))
+
+    def area(side):
+        side = side.clamp_min(0)
+        return side[..., 0] * side[..., 1]
+
+    lo = torch.maximum(pred[..., :2], target[..., :2])
+    hi = torch.minimum(pred[..., 2:], target[..., 2:])
+    inter = area(hi - lo)
+    union = area(pred[..., 2:] - pred[..., :2]) + area(target[..., 2:] - target[..., :2]) - inter
+    hull = area(torch.maximum(pred[..., 2:], target[..., 2:]) - torch.minimum(pred[..., :2], target[..., :2]))
+    # Only guard zero denominators. A fixed area floor changes valid small boxes.
+    union_den = torch.where(union > 0, union, 1.0)
+    hull_den = torch.where(hull > 0, hull, 1.0)
+    return inter / union_den - (hull - union) / hull_den
 
 
 def box_loss(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:

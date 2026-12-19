@@ -82,10 +82,13 @@ class CLITests(unittest.TestCase):
 
     def refiner_inputs(self):
         frame = pd.DataFrame(dict(ds=['A'] * 5, finding=['cardi'] * 5,
-                                  patient=[f'p{i}' for i in range(5)], key=[f'k{i}' for i in range(5)],
+                                  patient=[f'p{i}' for i in range(5)], key=['001', '1', '002', '003', '004'],
                                   gt=['[[40,40,150,150]]'] * 4 + ['[]'], train=[True] * 3 + [False] * 2))
         arrays = dict(z=self.rng.normal(size=(5, 87)).astype(np.float32),
-                      b_geo=np.tile([.2, .2, .7, .7], (5, 1)), b_resp=np.tile([.2, .2, .7, .7], (5, 1)))
+                      b_geo=np.tile(np.array([45, 45, 157, 157])/224, (5, 1)),
+                      b_resp=np.tile(np.array([45, 45, 157, 157])/224, (5, 1)),
+                      sample_ids=frame[['ds','key','finding']].to_numpy(dtype=str),
+                      descriptor_version='legacy-float-v1', grid_size=224)
         return frame, arrays
 
     def train_refiner(self, frame, arrays, ok=True):
@@ -95,6 +98,25 @@ class CLITests(unittest.TestCase):
         result = self.cli('train_refiner.py', '--samples', samples, '--features', features,
                           '--out', out, '--max-epochs', 5, '--seeds', 42, ok=ok)
         return out/'refiner_42.pt', result
+
+    def test_direct_geodistill_control_cli(self):
+        from mechloc.geodistill import GeoHead
+        frame, arrays = self.refiner_inputs()
+        csv, npz = self.d/'control.csv', self.d/'control.npz'
+        frame.to_csv(csv, index=False)
+        # Reverse the keyed cache and leave the final holdout reference empty.
+        np.savez(npz, sample_ids=arrays['sample_ids'][::-1],
+                 f_photo=self.rng.random((5,8,3,3),dtype=np.float32)[::-1])
+        initial, out = self.d/'initial.pt', self.d/'direct.pt'
+        state = GeoHead(in_channels=8).state_dict()
+        torch.save({k.replace('conv.', 'd1.').replace('fc.', 'd2.'):v for k,v in state.items()}, initial)
+        self.cli('fit_geodistill_control.py', '--samples', csv, '--features', npz,
+                 '--initial', initial, '--out', out, '--finding', 'cardi', '--max-epochs', 5)
+        fitted = torch.load(out, weights_only=True)
+        self.assertTrue(any(not torch.equal(v, state[k]) for k,v in fitted.items()))
+        log = json.loads(out.with_suffix('.json').read_text())
+        self.assertEqual(log['training_records'], 3)
+        self.assertEqual(log['fold_epochs'], [5,5,5])
 
     def test_refiner_and_threshold_cli(self):
         frame, arrays = self.refiner_inputs()
@@ -109,11 +131,25 @@ class CLITests(unittest.TestCase):
         response = np.zeros_like(photo)
         response[:, 42:160, 44:160] = .2
         response[:, 68:140, 66:144] = 1
-        np.savez(maps, photo=photo, response=response, b_geo=arrays['b_geo'][3:])
+        keys = part[['ds','key','finding']].to_numpy(dtype=str)
+        np.savez(maps, photo=photo, response=response, b_geo=arrays['b_geo'][3:], sample_ids=keys)
         args = ('--samples', heldout, '--maps', maps, '--checkpoint', ck, '--out', output)
         self.cli('evaluate_thresholds.py', *args)
-        results = pd.read_csv(output)
-        self.assertEqual(results['key'].tolist(), ['k3'])
+        original = output.read_bytes()
+        # Reorder a heterogeneous cache; CSV row semantics and metrics must not change.
+        response[1] = 0
+        np.savez(maps, photo=photo[::-1], response=response[::-1],
+                 b_geo=arrays['b_geo'][3:][::-1], sample_ids=keys[::-1])
+        self.cli('evaluate_thresholds.py', *args)
+        self.assertEqual(output.read_bytes(), original)
+        features = self.d/'evidence.npz'
+        self.cli('prepare_evidence.py', '--samples', heldout, '--maps', maps, '--out', features)
+        with np.load(features, allow_pickle=False) as z:
+            np.testing.assert_array_equal(z['sample_ids'], keys)
+            np.testing.assert_allclose(z['b_resp'][0]*224, [66,68,144,140], atol=1e-5)
+            self.assertEqual(z['descriptor_version'].item(), state['descriptor_version'])
+        results = pd.read_csv(output, dtype={'key': str})
+        self.assertEqual(results['key'].tolist(), ['003'])
         cols = ['iou45', 'o_iou', 't_iou', 'ncd', 'ior']
         self.assertTrue(np.isfinite(results[cols]).all().all())
         row = results.iloc[0]
@@ -126,11 +162,41 @@ class CLITests(unittest.TestCase):
         part.to_csv(heldout, index=False)
         self.assertIn('contains training records', self.cli('evaluate_thresholds.py', *args, ok=False).stderr)
 
+    def test_cache_identity_and_metadata(self):
+        from mechloc.cache_io import read_samples
+        from mechloc.train_refiner import load
+
+        frame, arrays = self.refiner_inputs()
+        csv, npz = self.d/'ids.csv', self.d/'cache.npz'
+        frame['patient'] = ['001','1','002','003','004']
+        frame.to_csv(csv, index=False)
+        self.assertEqual(read_samples(csv).patient.tolist(), frame.patient.tolist())
+        order = np.array([3, 0, 4, 2, 1])
+        permuted = {k: v[order] if isinstance(v, np.ndarray) else v for k, v in arrays.items()}
+        np.savez(npz, **permuted)
+        meta, aligned, _, _ = load(csv, npz)
+        self.assertEqual(meta.key.tolist(), ['001','1','002','003'])
+        np.testing.assert_array_equal(aligned['z'], arrays['z'][:4])
+        variants = [({k:v for k,v in arrays.items() if k!='sample_ids'}, 'missing.*sample_ids'),
+                    (arrays | {'sample_ids': arrays['sample_ids'][[0,0,2,3,4]]}, 'duplicate NPZ'),
+                    (arrays | {'sample_ids': arrays['sample_ids'][1:]}, 'sample key mismatch'),
+                    (arrays | {'grid_size': 225}, 'grid_size'),
+                    (arrays | {'descriptor_version': 'other'}, 'descriptor_version')]
+        for variant, message in variants:
+            with self.subTest(message=message):
+                np.savez(npz, **variant)
+                with self.assertRaisesRegex(ValueError, message):
+                    load(csv, npz)
+        pd.concat([frame, frame.iloc[:1]]).to_csv(csv, index=False)
+        with self.assertRaisesRegex(ValueError, 'duplicate samples CSV'):
+            read_samples(csv)
+
     def test_refiner_rejects_invalid_features(self):
         for name, value, message in [('z', np.nan, 'non-finite values in z'),
                                      ('z', np.inf, 'non-finite values in z'),
                                      ('b_geo', .9, 'positive-area corner boxes'),
-                                     ('b_resp', -.1, 'positive-area corner boxes')]:
+                                     ('b_resp', -.1, 'positive-area corner boxes'),
+                                     ('b_geo', .2001, 'must already be quantized')]:
             with self.subTest(name=name, value=value):
                 frame, arrays = self.refiner_inputs()
                 arrays[name][0, 0] = value

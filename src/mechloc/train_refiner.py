@@ -26,15 +26,16 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from mechloc.cache_io import DESCRIPTOR_VERSION, read_keyed_arrays, read_samples, require_grid_boxes  # noqa: E402
+from mechloc.geodistill import giou  # noqa: E402
 from mechloc.descriptor import ARMS, N_FEATURES, apply_arm  # noqa: E402
 from mechloc.metrics import SIZE, best_iou, valid_references  # noqa: E402
 from mechloc.refiner import FINDINGS, EviRefine  # noqa: E402
 
 
 def load(samples: Path, features: Path):
-    meta = pd.read_csv(samples)
-    with np.load(features, allow_pickle=False) as npz:
-        arr = {name: npz[name] for name in ("z", "b_geo", "b_resp")}
+    meta = read_samples(samples, required=("patient", "gt", "train"))
+    arr = read_keyed_arrays(features, meta, ("z", "b_geo", "b_resp"), evidence=True)
     for name, width in (("z", N_FEATURES), ("b_geo", 4), ("b_resp", 4)):
         if arr[name].shape != (len(meta), width):
             raise ValueError(f"{name} must have shape ({len(meta)}, {width}); got {arr[name].shape}")
@@ -45,6 +46,8 @@ def load(samples: Path, features: Path):
             if not np.isfinite(arr[name]).all():
                 raise ValueError(f"non-finite values in {name}")
             raise ValueError(f"{name} must contain positive-area corner boxes in [0, 1]")
+        if name != "z":
+            require_grid_boxes(arr[name], name)
         with np.errstate(over="ignore", invalid="ignore"):
             arr[name] = arr[name].astype(np.float32, copy=False)
         if not np.isfinite(arr[name]).all():
@@ -59,7 +62,7 @@ def load(samples: Path, features: Path):
         raise ValueError("a grouping key cannot span training and holdout")
     gts = []
     for raw in meta["gt"]:
-        boxes = json.loads(raw) if isinstance(raw, str) else None
+        boxes = json.loads(raw) if isinstance(raw, str) and raw.strip() else None
         gts.append(valid_references(np.asarray([] if boxes is None else boxes, dtype=float) / SIZE) * SIZE)
     keep = np.array([len(boxes) > 0 for boxes in gts], dtype=bool)
     if not keep.all():
@@ -148,14 +151,7 @@ def target_loss(pred: torch.Tensor, targets: torch.Tensor, alpha: float = 0.25) 
         raise ValueError("each training record must have at least one valid positive reference")
     targets = torch.where(valid[..., None], targets, 0.0)
     p = pred[:, None, :]
-    inter = (torch.minimum(p[:, :, 2:], targets[:, :, 2:])
-             - torch.maximum(p[:, :, :2], targets[:, :, :2])).clamp(min=0).prod(-1)
-    ap = (p[:, :, 2:] - p[:, :, :2]).clamp(min=0).prod(-1)
-    at = (targets[:, :, 2:] - targets[:, :, :2]).clamp(min=0).prod(-1)
-    union = (ap + at - inter).clamp(min=1e-8)
-    hull = (torch.maximum(p[:, :, 2:], targets[:, :, 2:])
-            - torch.minimum(p[:, :, :2], targets[:, :, :2])).clamp(min=1e-8).prod(-1)
-    g = inter / union - (hull - union) / hull
+    g = giou(p, targets)
     loss = 1 - g + alpha * (p - targets).abs().mean(-1)
     return loss.masked_fill(~valid, float("inf")).min(1).values
 
@@ -219,7 +215,8 @@ def main():
         model = EviRefine(arms=args.arm)
         fit(model, x, finding, b_geo, gt, meta, dev, None, locked)
         stem = "refiner" if args.arm == "complete" else f"refiner_{args.arm}"
-        torch.save({"state": model.state_dict(), "mu": mu, "sd": sd, "arm": args.arm},
+        torch.save({"state": model.state_dict(), "mu": mu, "sd": sd, "arm": args.arm,
+                    "descriptor_version": DESCRIPTOR_VERSION, "grid_size": SIZE},
                    args.out / f"{stem}_{seed}.pt")
         print(f"seed {seed}: folds {epochs}, locked {locked}")
 

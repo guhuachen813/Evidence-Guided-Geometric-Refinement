@@ -30,4 +30,8 @@ drawings in photograph space. See Section 4.1 of the paper for the reference-agr
 ## What this repository redistributes
 
 The public repository distributes code. Images, pair manifests, homographies, per-record
-descriptors, predictions and study checkpoints are not included. 
+descriptors, predictions and study checkpoints are not included.
+
+See [the reproduction audit](reproduction-audit.md) for aggregate partition
+checks and the additional artifacts required for the matched-budget control
+and the historical CXP training constraints.

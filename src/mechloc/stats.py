@@ -7,22 +7,16 @@ import numpy as np
 import pandas as pd
 
 
-def _weights(cells: pd.MultiIndex, weighting: str = 'finding') -> np.ndarray:
-    """Give each finding equal weight, split over its eligible digital sources.
-
-    For the four-finding evaluation, a finding represented by one source
-    receives 1/4; with two sources each receives 1/8. Both point estimates
-    and paired bootstrap replicates use these same weights.
-    """
+def _weights(cells: pd.MultiIndex, weighting: str) -> np.ndarray:
     if not len(cells):
         raise ValueError('no eligible source–finding cells')
-    if weighting == 'finding':
-        findings = cells.get_level_values('finding')
-        sources_per_finding = findings.value_counts()
-        return 1 / (len(sources_per_finding) * sources_per_finding.loc[findings].to_numpy())
-    if weighting == 'cell':  # Explicit opt-in for historical summaries only.
+    if weighting == 'cell':
         return np.full(len(cells), 1 / len(cells))
-    raise ValueError("weighting must be 'finding' or 'cell'")
+    if weighting != 'finding':
+        raise ValueError("weighting must be 'finding' or 'cell'")
+    fs = cells.get_level_values('finding')
+    counts = fs.value_counts()
+    return 1 / (len(counts) * counts.loc[fs].to_numpy())
 
 
 def _check_findings(cells, expected_findings):
@@ -36,9 +30,8 @@ def aggregate(df: pd.DataFrame, metric: str = 'iou', key: str = 'key', *,
               weighting: str = 'finding', expected_findings=None) -> float:
     """Average views within group, groups within cell, sources within finding.
 
-    Pass ``key='pid'`` when the grouping key and photograph ID differ. Set
-    ``expected_findings=['cardi', 'eff', 'atel', 'ede']`` to require all four.
-    ``weighting='cell'`` reproduces the legacy equal-cell average only.
+    Pass ``key='pid'`` when the grouping key and photograph ID differ. Use
+    ``weighting='cell'`` for the historical transfer/GT-control summaries.
     Filter to one setting, method and (if applicable) seed before calling.
     """
     data = df.loc[np.isfinite(df[metric]), ['ds', 'finding', key, metric]]
@@ -94,9 +87,15 @@ def paired_intervals(df: pd.DataFrame, metrics, *, full: str = 'EGRLoc',
             raise ValueError('incomplete seed results for a photograph–finding–arm')
         if not data.groupby(identity, observed=True)['arm'].nunique().eq(2).all():
             raise ValueError('missing comparison arm for a photograph–finding unit')
-        if not np.isfinite(data[metrics]).all().all():
-            raise ValueError('non-finite per-seed metrics before pairing')
-    data[metrics] = data[metrics].where(np.isfinite(data[metrics]))
+        if data[metrics].isna().any().any():
+            raise ValueError('missing per-seed metrics before pairing')
+    values = data[metrics].to_numpy(dtype=float, na_value=np.nan, copy=True)
+    finite = np.isfinite(values)
+    if validate_seeds and not finite.all():
+        raise ValueError('non-finite per-seed metrics before pairing')
+    values[~finite] = np.nan
+    for i, metric in enumerate(metrics):
+        data[metric] = values[:, i]
     paired = data.groupby(identity + ['arm'], observed=True)[metrics].mean().unstack('arm')
     a = paired.xs(full, axis=1, level='arm')
     b = paired.xs(base, axis=1, level='arm')

@@ -22,6 +22,48 @@ class ReproductionTests(unittest.TestCase):
         torch.set_num_threads(2)
         torch.manual_seed(42)
 
+    def test_split_audit_uses_original_identity_and_keeps_unavailable_roles(self):
+        from mechloc.audit_partitions import FIELDS, audit
+        setting = 'P70-to-R80'
+        rows = [(setting, 'evaluation', 'CheXpert', '001', '010'),
+                (setting, 'geo_student', 'CheXpert', '002', '010'),
+                (setting, 'refiner', 'VinDr', '001', '010'),
+                (setting, 'unlabeled_target', 'CheXpert', '001', '010')]
+        d = pd.DataFrame(rows, columns=FIELDS)
+        out = audit(d)[setting]
+        self.assertEqual(out['geo_student']['group_overlap'], 1)
+        self.assertEqual(out['geo_student']['image_overlap'], 0)
+        self.assertEqual(out['refiner']['group_overlap'], 0)
+        self.assertEqual(out['unlabeled_target']['image_overlap'], 1)
+        self.assertEqual(out['digital_teacher']['status'], 'not_audited')
+
+    def test_nullable_metrics_fail_before_seed_average(self):
+        from mechloc.stats import paired_intervals
+        d = pd.DataFrame({'ds': ['S']*4, 'finding': ['eff']*4, 'key': ['001']*4,
+                          'arm': ['EGRLoc']*2+['LayerCAM']*2, 'seed': [42,7,42,7],
+                          'iou': pd.array([.8,pd.NA,.2,.3], dtype='Float64')})
+        with self.assertRaisesRegex(ValueError, 'missing per-seed'):
+            paired_intervals(d, ['iou'], strict_pairs=True, expected_seeds=[42,7])
+        d.loc[1, 'iou'] = np.inf
+        with self.assertRaisesRegex(ValueError, 'non-finite per-seed'):
+            paired_intervals(d, ['iou'], strict_pairs=True, expected_seeds=[42,7])
+        d.loc[1, 'iou'] = .6
+        self.assertAlmostEqual(paired_intervals(d, ['iou'], strict_pairs=True).loc['iou','delta'], .45)
+
+    def test_small_box_giou_and_multi_target_loss(self):
+        from mechloc.geodistill import giou, box_loss
+        from mechloc.train_refiner import target_loss
+        b = torch.tensor([[0.,0.,1e-5,1e-5],[0.,0.,.2,.2]], requires_grad=True)
+        other = torch.tensor([[0.,0.,1e-5,1e-5],[.3,.3,.5,.5]])
+        torch.testing.assert_close(giou(b, b.detach()), torch.ones(2))
+        self.assertEqual(float(box_loss(b, b.detach()).detach()), 0.)
+        torch.testing.assert_close(giou(b, other), torch.tensor([1.,-.68]))
+        targets = torch.stack((torch.zeros_like(other), b.detach(), other), dim=1)
+        loss = target_loss(b, targets)
+        torch.testing.assert_close(loss, torch.zeros(2))
+        loss.sum().backward()
+        self.assertTrue(torch.isfinite(b.grad).all())
+
     def test_frozen_densenet(self):
         m = densenet121(weights=None, num_classes=2).eval().requires_grad_(False)
         a = Adapter().eval().requires_grad_(False)
@@ -143,7 +185,7 @@ class ReproductionTests(unittest.TestCase):
             paired_bootstrap(d[d.seed != 29], expected_seeds=seeds, **opts)
         with self.assertRaisesRegex(ValueError, 'duplicate seed'):
             paired_bootstrap(pd.concat([d, d.iloc[[0]]]), expected_seeds=seeds, **opts)
-        with self.assertRaisesRegex(ValueError, 'non-finite per-seed'):
+        with self.assertRaisesRegex(ValueError, 'missing per-seed'):
             paired_bootstrap(d.assign(iou=d.iou.mask(d.index == 0)), expected_seeds=seeds, **opts)
 
     def test_multi_reference_rules(self):
@@ -186,7 +228,10 @@ class ReproductionTests(unittest.TestCase):
                               finding=['cardi'] * 2, gt=['[]', '[[20,20,100,100]]'],
                               train=[False, True])).to_csv(d/'meta.csv', index=False)
             np.savez(d/'evidence.npz', z=np.stack([np.zeros(87), np.ones(87)]),
-                     b_geo=np.tile([.2, .2, .6, .6], (2, 1)), b_resp=np.tile([.2, .2, .6, .6], (2, 1)))
+                     sample_ids=np.array([['A','k0','cardi'], ['A','k1','cardi']]),
+                     descriptor_version='legacy-float-v1', grid_size=224,
+                     b_geo=np.tile(np.array([45,45,134,134])/224, (2,1)),
+                     b_resp=np.tile(np.array([45,45,134,134])/224, (2,1)))
             with self.assertWarns(UserWarning):
                 meta, arr, _, _ = load(d/'meta.csv', d/'evidence.npz')
             self.assertEqual(meta.key.tolist(), ['k1'])

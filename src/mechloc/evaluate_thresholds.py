@@ -11,21 +11,22 @@ import pandas as pd
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from mechloc.descriptor import ARMS, N_FEATURES, apply_arm, build_descriptor  # noqa: E402
-from mechloc.metrics import SIZE, quant, threshold_ious, valid_references  # noqa: E402
+from mechloc.cache_io import DESCRIPTOR_VERSION, read_samples  # noqa: E402
+from mechloc.descriptor import ARMS, N_FEATURES, apply_arm  # noqa: E402
+from mechloc.prepare_evidence import evidence_at, load_maps, quantize_geo  # noqa: E402
+from mechloc.metrics import SIZE, threshold_ious, valid_references  # noqa: E402
 from mechloc.refiner import EviRefine, FINDINGS  # noqa: E402
-from mechloc.respalign import decode_box  # noqa: E402
 
 
 @torch.no_grad()
 def evaluate_photo(photo, response, b_geo, finding, refs, model, mu, sd):
     """Use one fixed response/GeoDistill pass; rerun decoding and refinement per threshold."""
-    b_geo = torch.as_tensor(quant(b_geo), dtype=photo.dtype)[None]
+    b_geo = quantize_geo(b_geo, photo)[None]
     fi = torch.tensor([FINDINGS.index(finding)])
 
     def predict(tau):
-        b_resp = decode_box(response, tau)
-        z = build_descriptor(photo, response, b_resp, b_geo[0])[None]
+        z, _ = evidence_at(photo, response, b_geo[0], tau)
+        z = z[None]
         if model.arms in ARMS:
             z = apply_arm(z, model.arms, b_geo)
         return model(((z - mu) / sd).clamp(-10, 10), fi, b_geo)[0].numpy()
@@ -40,25 +41,18 @@ def main():
     ap.add_argument('--checkpoint', type=Path, required=True)
     ap.add_argument('--out', type=Path, required=True)
     args = ap.parse_args()
-    frame = pd.read_csv(args.samples)
-    if not {'gt', 'finding'} <= set(frame.columns):
-        ap.error('samples CSV requires gt and finding columns')
+    frame = read_samples(args.samples, required=('gt',))
     if 'train' in frame:
         flags = frame['train'].astype(str).str.strip().str.lower()
         if not flags.isin(['true', 'false', '1', '0']).all():
             ap.error('invalid train flag; use true/false or 1/0')
         if flags.isin(['true', '1']).any():
             ap.error('samples CSV contains training records; provide held-out records only')
-    with np.load(args.maps, allow_pickle=False) as f:
-        photos, responses, b_geo = (torch.as_tensor(f[k], dtype=torch.float32) for k in ('photo', 'response', 'b_geo'))
+    photos, responses, b_geo = load_maps(args.maps, frame)
     n = len(frame)
-    if photos.shape != (n, SIZE, SIZE) or responses.shape != photos.shape or b_geo.shape != (n, 4):
-        ap.error('expected aligned photo/response (N,224,224) and b_geo (N,4) arrays')
-    if not all(torch.isfinite(a).all() and ((0 <= a) & (a <= 1)).all() for a in (photos, responses, b_geo)):
-        ap.error('photo, response and b_geo must be finite and in [0,1]')
-    if not (b_geo[:, 2:] > b_geo[:, :2]).all():
-        ap.error('b_geo must contain positive-area corner boxes')
     ck = torch.load(args.checkpoint, map_location='cpu', weights_only=True)
+    if ck.get('descriptor_version', DESCRIPTOR_VERSION) != DESCRIPTOR_VERSION or ck.get('grid_size', SIZE) != SIZE:
+        ap.error('checkpoint does not match this descriptor version or grid size')
     model = EviRefine(arms=ck.get('arm', 'complete')).eval()
     model.load_state_dict(ck['state'])
     if any(not torch.isfinite(p).all() for p in model.parameters()):
@@ -70,7 +64,7 @@ def main():
     results = []
     for i, row in frame.iterrows():
         raw = row['gt']
-        gts = json.loads(raw) if isinstance(raw, str) else None
+        gts = json.loads(raw) if isinstance(raw, str) and raw.strip() else None
         refs = valid_references(np.asarray([] if gts is None else gts, dtype=float) / SIZE)
         if len(refs):
             scores = evaluate_photo(photos[i], responses[i], b_geo[i], row['finding'], refs, model, mu, sd)
